@@ -1,0 +1,49 @@
+{
+  "name": "magpie-only-agy",
+  "version": "0.1.0",
+  "description": "Magpie gateway middleware: restrict agy-cli / agy-tui (Antigravity) providers to genuine Antigravity (agy CLI / TUI) requests and block protocol-translated third-party agents",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "only-agy.middleware.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-middleware",
+    "antigravity",
+    "agy"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ghostg00/magpie-only-agy.git"
+  },
+  "magpie": {
+    "name": "Only Agy",
+    "middleware": "./only-agy.middleware.js",
+    "summary": {
+      "en": "Restrict agy-cli / agy-tui accounts (or the whole gateway) to genuine Antigravity (agy CLI/TUI) requests, blocking protocol-translated clients like Claude Code, Codex, OpenCode and raw scripts.",
+      "zh": "限制仅允许真正的 Antigravity（agy CLI / TUI）请求使用 agy-cli / agy-tui 账号（或整站），拦截经协议转换的 Claude Code、Codex、OpenCode、Gemini CLI 及普通脚本请求。"
+    },
+    "options": {
+      "scope": "providers",
+      "providers": [
+        "agy-cli",
+        "agy-tui",
+        "antigravity"
+      ],
+      "requireIdentity": true,
+      "minSystemTags": 3,
+      "checkThirdParty": true,
+      "checkTools": true,
+      "requireTools": true,
+      "minAgyTools": 2,
+      "checkUserTags": true,
+      "requireCaller": false,
+      "status": 403,
+      "message": ""
+    }
+  }
+}
