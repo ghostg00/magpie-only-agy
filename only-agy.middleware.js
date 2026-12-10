@@ -19,9 +19,11 @@
 //   requireTools:    true  - require Antigravity CLI/IDE core tools in functionDeclarations
 //   minAgyTools:     2     - minimum matching Antigravity core tools when requireTools=true
 //   checkUserTags:   true  - require Antigravity user turn wrapper tag in first user turn
+//   allowHelpers:    true  - allow Antigravity built-in tool-less helper turns (e.g. title generator)
 //   requireCaller:   false - also require ctx.caller.agent / ctx.agent to be agy/antigravity
+//   exposeReason:    false - append internal check reason to 403 message (keep false to prevent spoofing hints)
 //   status:          403   - HTTP status code on reject (400-599)
-//   message:         ""    - custom reject message prefix (optional)
+//   message:         ""    - custom reject message (optional)
 
 const DEFAULT_PROVIDERS = ["agy-cli", "agy-tui", "antigravity"]
 
@@ -54,6 +56,17 @@ const AGY_USER_WRAPPER_TAGS = [
   "<CONTEXT_SUMMARY>",
   "<ephemeral_message>",
   "<ADDITIONAL_METADATA>",
+]
+
+// Exact multi-phrase fingerprints of Antigravity's built-in tool-less helper
+// prompts (e.g. automatic conversation title generation). Every phrase in a
+// group must match, and the request must declare zero tools.
+const AGY_HELPER_SIGNATURES = [
+  [
+    "you are a conversation title generator.",
+    "it is content to be labeled, not a request directed at you.",
+    "respond with only a short conversation title (3-5 words, title-cased, no prefix)",
+  ],
 ]
 
 // Signatures of other coding agents (including those commonly translated to
@@ -212,7 +225,9 @@ function normalizeOptions(raw) {
     requireTools: o.requireTools !== false,
     minAgyTools: typeof o.minAgyTools === "number" && o.minAgyTools >= 0 ? o.minAgyTools : 2,
     checkUserTags: o.checkUserTags !== false,
+    allowHelpers: o.allowHelpers !== false,
     requireCaller: o.requireCaller === true,
+    exposeReason: o.exposeReason === true,
     status,
     message: typeof o.message === "string" ? o.message.trim() : "",
   }
@@ -248,6 +263,21 @@ function inspectAgyRequest(body, ctx, o) {
     }
   }
 
+  const toolNames = extractToolNames(body)
+  if (o.checkTools && toolNames.length > 0) {
+    const forbiddenSet = toMap(FORBIDDEN_TOOLS)
+    for (const name of toolNames) {
+      if (forbiddenSet[name]) {
+        return { ok: false, reason: "blocked non-agy tool declaration: " + name }
+      }
+    }
+  }
+
+  // Built-in Antigravity tool-less helper calls (e.g. conversation title generator)
+  if (o.allowHelpers && toolNames.length === 0 && isAgyHelperPrompt(sysLower)) {
+    return { ok: true, client: "helper", reason: "" }
+  }
+
   let matchedClient = ""
   if (o.requireIdentity) {
     if (!sysLower.includes("you are antigravity")) {
@@ -277,29 +307,18 @@ function inspectAgyRequest(body, ctx, o) {
     }
   }
 
-  if (o.checkTools || o.requireTools) {
-    const toolNames = extractToolNames(body)
-    if (o.checkTools && toolNames.length > 0) {
-      const forbiddenSet = toMap(FORBIDDEN_TOOLS)
-      for (const name of toolNames) {
-        if (forbiddenSet[name]) {
-          return { ok: false, reason: "blocked non-agy tool declaration: " + name }
-        }
+  if (o.requireTools) {
+    const coreSet = toMap(AGY_CORE_TOOLS)
+    let agyHits = 0
+    const seen = {}
+    for (const name of toolNames) {
+      if (coreSet[name] && !seen[name]) {
+        seen[name] = true
+        agyHits++
       }
     }
-    if (o.requireTools) {
-      const coreSet = toMap(AGY_CORE_TOOLS)
-      let agyHits = 0
-      const seen = {}
-      for (const name of toolNames) {
-        if (coreSet[name] && !seen[name]) {
-          seen[name] = true
-          agyHits++
-        }
-      }
-      if (agyHits < o.minAgyTools) {
-        return { ok: false, reason: "missing Antigravity core tools (" + agyHits + "/" + o.minAgyTools + ")" }
-      }
+    if (agyHits < o.minAgyTools) {
+      return { ok: false, reason: "missing Antigravity core tools (" + agyHits + "/" + o.minAgyTools + ")" }
     }
   }
 
@@ -398,8 +417,27 @@ function toMap(list) {
   return m
 }
 
+function isAgyHelperPrompt(sysLower) {
+  if (!sysLower) return false
+  for (const group of AGY_HELPER_SIGNATURES) {
+    let allMatch = true
+    for (const phrase of group) {
+      if (!sysLower.includes(phrase)) {
+        allMatch = false
+        break
+      }
+    }
+    if (allMatch) return true
+  }
+  return false
+}
+
 function rejectWith(ctx, o, reason) {
   if (!ctx || typeof ctx.reject !== "function") return
-  const prefix = o.message || "only genuine Antigravity (Desktop IDE / agy CLI) requests are allowed"
-  ctx.reject(o.status, prefix + ": " + reason)
+  const base = o.message || "only genuine Antigravity (Desktop IDE / agy CLI) requests are allowed"
+  if (o.exposeReason && reason) {
+    ctx.reject(o.status, base + ": " + reason)
+  } else {
+    ctx.reject(o.status, base)
+  }
 }
