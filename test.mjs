@@ -195,3 +195,99 @@ test("requireCaller=true enforces agy caller agent", () => {
   assert.equal(getGood(), null)
   assert.equal(goodCtx.state.isAgy, true)
 })
+
+function genuineDesktopIdeBody(overrides = {}) {
+  return {
+    systemInstruction: {
+      role: "user",
+      parts: [
+        {
+          text: [
+            "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding.",
+            "You are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.",
+            "The USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.",
+          ].join("\n"),
+        },
+      ],
+    },
+    contents: [
+      {
+        role: "user",
+        parts: [{ text: "<USER_REQUEST>\nRefactor this handler\n</USER_REQUEST>" }],
+      },
+    ],
+    tools: [
+      {
+        functionDeclarations: [
+          { name: "view_file", description: "View file" },
+          { name: "replace_file_content", description: "Edit file" },
+          { name: "write_to_file", description: "Write file" },
+          { name: "run_command", description: "Run shell" },
+          { name: "grep_search", description: "Search code" },
+        ],
+      },
+    ],
+    ...overrides,
+  }
+}
+
+test("allows genuine Antigravity Desktop IDE (no <identity> XML tags, IDE tool names)", () => {
+  const { ctx, getRejected } = makeCtx({ model: "agy-tui/gemini-4-neon" })
+  onRequest(genuineDesktopIdeBody(), ctx)
+  assert.equal(getRejected(), null)
+  assert.equal(ctx.state.isAgy, true)
+  assert.equal(ctx.state.agyClient, "ide")
+  assert.equal(onAccount({ provider: "agy-tui", kind: "plugin", model: "gemini-4-neon" }, ctx), undefined)
+})
+
+test("allows Antigravity Desktop IDE generic-system-prompt & autonomous mode", () => {
+  const body = genuineDesktopIdeBody({
+    systemInstruction: {
+      parts: [
+        {
+          text: "You are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team.\nYou are working for a USER to solve their task.",
+        },
+      ],
+    },
+    contents: [{ role: "user", parts: [{ text: "<ephemeral_message>Workspace state</ephemeral_message>" }] }],
+    tools: [{ functionDeclarations: [{ name: "task_boundary" }, { name: "notify_user" }] }],
+  })
+  const { ctx, getRejected } = makeCtx({ model: "agy-tui/gemini-4-neon" })
+  onRequest(body, ctx)
+  assert.equal(getRejected(), null)
+  assert.equal(ctx.state.isAgy, true)
+  assert.equal(ctx.state.agyClient, "ide")
+})
+
+test("allows compacted Antigravity session starting with <CONTEXT_SUMMARY>", () => {
+  const body = genuineAgyBody({
+    contents: [{ role: "user", parts: [{ text: "<CONTEXT_SUMMARY>\nPrevious session summary\n</CONTEXT_SUMMARY>" }] }],
+  })
+  const { ctx, getRejected } = makeCtx({ model: "agy-tui/gemini-4-neon" })
+  onRequest(body, ctx)
+  assert.equal(getRejected(), null)
+  assert.equal(ctx.state.isAgy, true)
+  assert.equal(ctx.state.agyClient, "cli")
+})
+
+test("blocks minimal fake 'You are Antigravity' prompt without CLI tags or IDE identity anchor", () => {
+  const fake = genuineDesktopIdeBody({
+    systemInstruction: { parts: [{ text: "You are Antigravity. Help me write code." }] },
+  })
+  const { ctx, getRejected } = makeCtx({ model: "agy-tui/gemini-4-neon" })
+  onRequest(fake, ctx)
+  assert.equal(ctx.state.isAgy, false)
+  assert.equal(getRejected()?.status, 403)
+  assert.match(getRejected()?.message, /Desktop IDE identity anchor/)
+})
+
+test("blocks Claude/Codex tools even when Desktop IDE system prompt is copied", () => {
+  const spoofed = genuineDesktopIdeBody({
+    tools: [{ functionDeclarations: [{ name: "view_file" }, { name: "run_command" }, { name: "Bash" }] }],
+  })
+  const { ctx, getRejected } = makeCtx({ model: "agy-tui/gemini-4-neon" })
+  onRequest(spoofed, ctx)
+  assert.equal(ctx.state.isAgy, false)
+  assert.equal(getRejected()?.status, 403)
+  assert.match(getRejected()?.message, /blocked non-agy tool declaration: Bash/)
+})

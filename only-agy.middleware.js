@@ -1,6 +1,6 @@
 // Magpie gateway middleware: restrict agy-cli / agy-tui (or the whole gateway)
-// to genuine Antigravity (agy CLI / TUI) requests, blocking other agents even
-// when they are protocol-translated to Gemini API format.
+// to genuine Antigravity (Desktop IDE & agy CLI / TUI) requests, blocking other
+// agents even when they are protocol-translated to Gemini API format.
 //
 // Runs inside Magpie's in-process moejs engine (no Bun host restart on reload).
 //
@@ -11,20 +11,21 @@
 //                      skip protected accounts via onAccount).
 //                    - "all": reject every non-agy request on the gateway.
 //   providers:       ["agy-cli", "agy-tui", "antigravity"]
-//   requireIdentity: true  - require agy <identity> + You are Antigravity + tags
-//   minSystemTags:   3     - minimum agy structural XML tags in systemInstruction
+//   requireIdentity: true  - require genuine Antigravity CLI (<identity> + tags)
+//                            or Desktop IDE (Google Deepmind / Antigravity) prompt
+//   minSystemTags:   3     - minimum agy CLI structural XML tags when matching CLI
 //   checkThirdParty: true  - reject known 3rd-party agent system prompt signatures
 //   checkTools:      true  - reject known non-agy tool names (Bash, apply_patch...)
-//   requireTools:    true  - require agy core tool names in functionDeclarations
-//   minAgyTools:     2     - minimum matching agy core tools when requireTools=true
-//   checkUserTags:   true  - require <USER_REQUEST> or <SYSTEM_MESSAGE> in first user turn
-//   requireCaller:   false - also require ctx.caller.agent / ctx.agent in ["agy","antigravity"]
+//   requireTools:    true  - require Antigravity CLI/IDE core tools in functionDeclarations
+//   minAgyTools:     2     - minimum matching Antigravity core tools when requireTools=true
+//   checkUserTags:   true  - require Antigravity user turn wrapper tag in first user turn
+//   requireCaller:   false - also require ctx.caller.agent / ctx.agent to be agy/antigravity
 //   status:          403   - HTTP status code on reject (400-599)
 //   message:         ""    - custom reject message prefix (optional)
 
 const DEFAULT_PROVIDERS = ["agy-cli", "agy-tui", "antigravity"]
 
-const AGY_STRUCTURAL_TAGS = [
+const AGY_CLI_STRUCTURAL_TAGS = [
   "</identity>",
   "<artifacts>",
   "<guidelines>",
@@ -35,6 +36,24 @@ const AGY_STRUCTURAL_TAGS = [
   "<subagents>",
   "<slash_commands>",
   "<conversation_transcript>",
+]
+
+// Official identity anchors emitted by Antigravity Desktop IDE (Antigravity.app)
+// which do not wrap the identity paragraph in <identity>...</identity> XML tags.
+const AGY_IDE_IDENTITY_ANCHORS = [
+  "designed by the google deepmind team",
+  "designed by the google engineering team",
+  "advanced agentic coding",
+  "user requests are enclosed within <user_request> tags",
+  "talking live out loud with the user",
+]
+
+const AGY_USER_WRAPPER_TAGS = [
+  "<USER_REQUEST>",
+  "<SYSTEM_MESSAGE>",
+  "<CONTEXT_SUMMARY>",
+  "<ephemeral_message>",
+  "<ADDITIONAL_METADATA>",
 ]
 
 // Signatures of other coding agents (including those commonly translated to
@@ -63,9 +82,10 @@ const THIRD_PARTY_PATTERNS = [
   "you are kimi",
 ]
 
-// Built-in tool names characteristic of genuine agy CLI / TUI sessions
-// (main agent, subagents, and swarm workers).
+// Built-in tool names characteristic of genuine Antigravity sessions
+// (agy CLI/TUI main agent, subagents, swarm workers, and Antigravity Desktop IDE).
 const AGY_CORE_TOOLS = [
+  // CLI / shared core tools
   "read_file",
   "write_file",
   "edit_file",
@@ -81,6 +101,26 @@ const AGY_CORE_TOOLS = [
   "ask_question",
   "run_workflow",
   "swarm",
+  "list_resources",
+  "read_resource",
+  // Antigravity Desktop IDE (Antigravity.app) core tools
+  "view_file",
+  "view_file_outline",
+  "view_code_item",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "write_to_file",
+  "command_status",
+  "send_command_input",
+  "read_terminal",
+  "grep_search",
+  "find_by_name",
+  "list_dir",
+  "task_boundary",
+  "notify_user",
+  "browser_subagent",
+  "read_url_content",
+  "generate_image",
 ]
 
 // Case-sensitive tool names that strongly indicate Claude Code, Codex,
@@ -119,6 +159,7 @@ export function onRequest(body, ctx) {
 
   if (ctx && ctx.state) {
     ctx.state.isAgy = verdict.ok
+    ctx.state.agyClient = verdict.client || ""
     ctx.state.reason = verdict.reason
     ctx.state.scope = o.scope
     ctx.state.providers = o.providers
@@ -185,8 +226,9 @@ function inspectAgyRequest(body, ctx, o) {
 
   if (o.requireCaller) {
     const callerAgent = ((ctx && ctx.caller && ctx.caller.agent) || (ctx && ctx.agent) || "").toLowerCase()
-    if (callerAgent !== "agy" && callerAgent !== "antigravity") {
-      return { ok: false, reason: "caller agent must be agy, got " + (callerAgent || "unknown") }
+    const allowedCallers = ["agy", "agy-cli", "agy-tui", "antigravity", "antigravity-cli", "antigravity-ide"]
+    if (allowedCallers.indexOf(callerAgent) === -1) {
+      return { ok: false, reason: "caller agent must be agy/antigravity, got " + (callerAgent || "unknown") }
     }
   }
 
@@ -206,16 +248,32 @@ function inspectAgyRequest(body, ctx, o) {
     }
   }
 
+  let matchedClient = ""
   if (o.requireIdentity) {
-    if (!sysLower.includes("<identity>") || !sysLower.includes("you are antigravity")) {
-      return { ok: false, reason: "missing Antigravity <identity> header in systemInstruction" }
+    if (!sysLower.includes("you are antigravity")) {
+      return { ok: false, reason: "missing Antigravity identity in systemInstruction" }
     }
-    let tagHits = 0
-    for (const tag of AGY_STRUCTURAL_TAGS) {
-      if (sysLower.includes(tag)) tagHits++
+    let cliTagHits = 0
+    for (const tag of AGY_CLI_STRUCTURAL_TAGS) {
+      if (sysLower.includes(tag)) cliTagHits++
     }
-    if (tagHits < o.minSystemTags) {
-      return { ok: false, reason: "insufficient Antigravity structural tags in systemInstruction (" + tagHits + "/" + o.minSystemTags + ")" }
+    const isCliIdentity = sysLower.includes("<identity>") && cliTagHits >= o.minSystemTags
+
+    let ideAnchorHits = 0
+    for (const anchor of AGY_IDE_IDENTITY_ANCHORS) {
+      if (sysLower.includes(anchor)) ideAnchorHits++
+    }
+    const isIdeIdentity = ideAnchorHits > 0
+
+    if (isCliIdentity) {
+      matchedClient = "cli"
+    } else if (isIdeIdentity) {
+      matchedClient = "ide"
+    } else {
+      return {
+        ok: false,
+        reason: "missing Antigravity CLI structural tags (" + cliTagHits + "/" + o.minSystemTags + ") and Desktop IDE identity anchor in systemInstruction",
+      }
     }
   }
 
@@ -247,12 +305,19 @@ function inspectAgyRequest(body, ctx, o) {
 
   if (o.checkUserTags) {
     const firstUser = extractFirstUserText(body)
-    if (!firstUser.includes("<USER_REQUEST>") && !firstUser.includes("<SYSTEM_MESSAGE>")) {
-      return { ok: false, reason: "missing <USER_REQUEST> or <SYSTEM_MESSAGE> wrapper in first user message" }
+    let hasWrapper = false
+    for (const tag of AGY_USER_WRAPPER_TAGS) {
+      if (firstUser.includes(tag)) {
+        hasWrapper = true
+        break
+      }
+    }
+    if (!hasWrapper) {
+      return { ok: false, reason: "missing Antigravity user message wrapper tag in first user message" }
     }
   }
 
-  return { ok: true, reason: "" }
+  return { ok: true, client: matchedClient, reason: "" }
 }
 
 function extractSystemText(body) {
@@ -335,6 +400,6 @@ function toMap(list) {
 
 function rejectWith(ctx, o, reason) {
   if (!ctx || typeof ctx.reject !== "function") return
-  const prefix = o.message || "only genuine Antigravity (agy CLI/TUI) requests are allowed"
+  const prefix = o.message || "only genuine Antigravity (Desktop IDE / agy CLI) requests are allowed"
   ctx.reject(o.status, prefix + ": " + reason)
 }

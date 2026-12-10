@@ -1,15 +1,17 @@
 # magpie-only-agy
 
-Magpie 网关中间件插件（纯 Go/moejs 进程内运行，不重启 Bun 宿主）：**限制仅允许真正的 Antigravity（`agy` CLI / TUI）请求使用 `agy-cli` / `agy-tui` 账号**（也支持设为整站拦截），防止 Claude Code、Codex、OpenCode、Gemini CLI 或各类协议转换代理绕过调用导致 Google 账号风控。
+Magpie 网关中间件插件（纯 Go/moejs 进程内运行，不重启 Bun 宿主）：**限制仅允许真正的 Antigravity（桌面版 IDE & `agy` CLI / TUI）请求使用 `agy-cli` / `agy-tui` 账号**（也支持设为整站拦截），防止 Claude Code、Codex、OpenCode、Gemini CLI 或各类协议转换代理绕过调用导致 Google 账号风控。
 
 ## 工作原理
 
 1. **`onRequest(body, ctx)`（入站深度特征校验）**：
    - **协议校验**：必须为 `gemini` 协议（`agy` 连 Magpie 只走 Gemini API），直接拦掉 Anthropic / OpenAI Chat / Responses 客户端。
    - **第三方 Agent 黑名单**：清除零宽字符后扫描 `systemInstruction`，命中 Claude Code / Codex / OpenCode / Qoder / Gemini CLI / Hermes / Pi / Cursor / Cline 等特征立即拒绝。
-   - **Antigravity 系统提示词骨架校验**：要求 `systemInstruction` 同时具备 `<identity>` + `You are Antigravity` 以及至少 3 个 `agy` 专属结构标签（`</identity>`、`<artifacts>`、`<guidelines>`、`<communication_style>`、`<user_information>` 等）。
-   - **工具集双向校验**：拒绝出现 Claude Code（`Bash`/`Read`/`Edit`/`Glob`/`Grep`）、Codex（`apply_patch`/`shell_command`）等非 `agy` 工具名，同时要求声明至少 2 个 `agy` 核心内置工具（`read_file`、`write_file`、`edit_file`、`run_command`、`update_steps` 等）。
-   - **首条用户消息包装校验**：检查首条 `user` 消息带有 `agy` 固有的 `<USER_REQUEST>`（主会话）或 `<SYSTEM_MESSAGE>`（子代理 / Swarm）标签。
+   - **Antigravity 双端系统提示词骨架校验（CLI + 桌面版 IDE）**：要求 `systemInstruction` 含 `You are Antigravity`，并满足以下任一官方指纹：
+     - **CLI / TUI 指纹**：含 `<identity>` 及至少 3 个 `agy` 专属结构标签（`</identity>`、`<artifacts>`、`<guidelines>`、`<communication_style>`、`<user_information>` 等）；
+     - **桌面版 IDE 指纹**：含官方身份锚点（如 `designed by the Google Deepmind team`、`Advanced Agentic Coding`、`User requests are enclosed within <USER_REQUEST> tags` 等，桌面版不使用 `<identity>` XML 标签）。
+   - **工具集双向校验**：拒绝出现 Claude Code（`Bash`/`Read`/`Edit`/`Glob`/`Grep`）、Codex（`apply_patch`/`shell_command`）等非 `agy` 工具名，同时要求声明至少 2 个 Antigravity 核心内置工具（同时覆盖 CLI 的 `read_file`/`write_file`/`edit_file`/`run_command` 与桌面版 IDE 的 `view_file`/`replace_file_content`/`write_to_file`/`grep_search`/`task_boundary`/`notify_user` 等）。
+   - **首条用户消息包装校验**：检查首条 `user` 消息带有 Antigravity 固有的包装标签（`<USER_REQUEST>`、`<SYSTEM_MESSAGE>`、`<CONTEXT_SUMMARY>`、`<ephemeral_message>` 或 `<ADDITIONAL_METADATA>`）。
    - 若直接请求 `agy-cli/<model>` / `agy-tui/<model>` / `antigravity/<model>` 且校验不通过，立刻返回 `403`，不触碰上游。
 
 2. **`onAccount(account, ctx)`（防裸模型名 / 路由组绕过）**：
