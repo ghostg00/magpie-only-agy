@@ -58,6 +58,7 @@ const ALLOWED_CALLER_AGENTS = [
   "antigravity",
   "antigravity-cli",
   "antigravity-ide",
+  "antigravity-acp",
   "google-antigravity-sdk",
 ]
 
@@ -366,11 +367,13 @@ function inspectAgyRequest(body, ctx, o) {
   }
 
   if (o.checkUserTags) {
-    let hasWrapper = false
-    for (const tag of AGY_USER_WRAPPER_TAGS) {
-      if (firstUser.includes(tag)) {
-        hasWrapper = true
-        break
+    let hasWrapper = isAgyCompactionResume(firstUser)
+    if (!hasWrapper) {
+      for (const tag of AGY_USER_WRAPPER_TAGS) {
+        if (firstUser.includes(tag)) {
+          hasWrapper = true
+          break
+        }
       }
     }
     if (!hasWrapper) {
@@ -467,6 +470,15 @@ function isNonStreamGemini(ctx) {
     if (p.includes(":generatecontent")) return true
   }
   return ctx.stream === false
+}
+
+function isAgyCompactionResume(firstUser) {
+  if (!firstUser || typeof firstUser !== "string") return false
+  return (
+    firstUser.includes("# Resuming from a compaction") &&
+    firstUser.includes("# User Requests") &&
+    firstUser.includes("<summary>")
+  )
 }
 
 function isAgySubagentDispatch(firstUser) {

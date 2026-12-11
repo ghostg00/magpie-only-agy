@@ -1,6 +1,6 @@
 {
   "name": "magpie-only-agy",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Magpie gateway middleware: restrict agy-cli / agy-tui (Antigravity) providers to genuine Antigravity (Desktop IDE & agy CLI / TUI) requests and block protocol-translated third-party agents",
   "type": "module",
   "license": "MIT",

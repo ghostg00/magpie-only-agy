@@ -486,3 +486,51 @@ test("requireCaller=true accepts google-antigravity-sdk", () => {
   assert.equal(getRejected(), null)
   assert.equal(ctx.state.isAgy, true)
 })
+
+test("allows Antigravity ACP post-compaction resume turn (# Resuming from a compaction)", () => {
+  const acpCompaction = genuineAgyBody({
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: "# Resuming from a compaction\n\nYou are continuing work on the task described above.\n\n# User Requests\n1. Check the diff\n\n<summary>\n### 1. Task Overview\nReview code.\n</summary>\n\n# Conversation Logs",
+          },
+        ],
+      },
+      {
+        role: "user",
+        parts: [{ text: "<USER_REQUEST>\n1\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>" }],
+      },
+    ],
+  })
+  const { ctx, getRejected } = makeCtx({
+    model: "agy-tui/gemini-4-hydrogen",
+    agent: "antigravity",
+    caller: { agent: "antigravity", name: "Antigravity", via: [] },
+    options: { scope: "all", requireCaller: true },
+  })
+  onRequest(acpCompaction, ctx)
+  assert.equal(getRejected(), null)
+  assert.equal(ctx.state.isAgy, true)
+})
+
+test("blocks partial/spoofed compaction heading without full Antigravity compaction markers", () => {
+  const badCompaction = genuineAgyBody({
+    contents: [
+      {
+        role: "user",
+        parts: [{ text: "# Resuming from a compaction\nJust chat with me" }],
+      },
+    ],
+  })
+  const { ctx, getRejected } = makeCtx({
+    model: "agy-tui/gemini-4-hydrogen",
+    agent: "antigravity",
+    caller: { agent: "antigravity", name: "Antigravity", via: [] },
+    options: { scope: "all", requireCaller: true },
+  })
+  onRequest(badCompaction, ctx)
+  assert.equal(ctx.state.isAgy, false)
+  assert.equal(getRejected()?.status, 403)
+})
