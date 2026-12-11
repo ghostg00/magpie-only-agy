@@ -66,7 +66,8 @@ magpie plugin options magpie-only-agy '{
 | `requireTools` | `true` | 要求请求包含 `agy` 核心内置工具 |
 | `minAgyTools` | `2` | 最少命中的 `agy` 核心工具数 |
 | `checkUserTags` | `true` | 要求首条用户消息包含 Antigravity 包装标签 |
-| `allowHelpers` | `true` | 放行 Antigravity 内置无工具辅助请求（如自动生成会话标题） |
+| `allowHelpers` | `true` | 放行 Antigravity 内置无工具辅助请求（如标题生成、非流式内部辅助调用） |
+| `allowSubagents` | `true` | 放行 Antigravity 派发的子代理（带 `<SYSTEM_MESSAGE>` `[Message] timestamp=` 内部信封，如浏览器/研究/自定义子代理） |
 | `requireCaller` | `false` | 开启后同时要求来路身份为 `agy`（配合 `/agent/agy` 路径前缀或本机 Magpie 级联） |
 | `exposeReason` | `false` | 默认关闭，避免 403 文案泄露内部校验字段方便伪造；排障时可临时设为 `true` |
 | `status` | `403` | 拒绝时返回的 HTTP 状态码 |

@@ -352,3 +352,137 @@ test("hides internal check reason by default and exposes only when exposeReason=
   assert.equal(r2()?.status, 403)
   assert.match(r2()?.message, /^仅支持原版 Antigravity: missing Antigravity identity/)
 })
+
+test("allows genuine Antigravity dispatched subagent with custom system prompt & browser tools", () => {
+  const subagentBody = {
+    systemInstruction: {
+      parts: [{ text: "You are a specialized browser automation subagent." }],
+    },
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T03:21:04Z sender=2c6e41f1-0f54-4e40-b818-94b718d9b102 priority=MESSAGE_PRIORITY_HIGH content=Go to X (Twitter) and summarize news.\n</SYSTEM_MESSAGE>",
+          },
+        ],
+      },
+    ],
+    tools: [{ functionDeclarations: [{ name: "open_browser_url" }, { name: "capture_browser_screenshot" }] }],
+  }
+  const { ctx, getRejected } = makeCtx({ model: "gemini-4-neon", agent: "antigravity" })
+  onRequest(subagentBody, ctx)
+  assert.equal(getRejected(), null)
+  assert.equal(ctx.state.isAgy, true)
+  assert.equal(ctx.state.agyClient, "subagent")
+  assert.equal(onAccount({ provider: "agy-tui", kind: "plugin", model: "gemini-4-neon" }, ctx), undefined)
+})
+
+test("blocks subagent envelope if third-party prompt or forbidden tool is present", () => {
+  const badSubagent = {
+    systemInstruction: { parts: [{ text: "You are Claude Code." }] },
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T03:21:04Z sender=abc priority=MESSAGE_PRIORITY_HIGH content=hi\n</SYSTEM_MESSAGE>",
+          },
+        ],
+      },
+    ],
+    tools: [{ functionDeclarations: [{ name: "Bash" }] }],
+  }
+  const { ctx, getRejected } = makeCtx({ model: "agy-tui/gemini-4-neon" })
+  onRequest(badSubagent, ctx)
+  assert.equal(ctx.state.isAgy, false)
+  assert.equal(getRejected()?.status, 403)
+})
+
+test("allows Antigravity non-stream :generateContent tool-less internal helper when caller is antigravity", () => {
+  const helperBody = {
+    systemInstruction: { parts: [{ text: "Summarize this step briefly." }] },
+    contents: [{ role: "user", parts: [{ text: "Step output..." }] }],
+  }
+  const { ctx, getRejected } = makeCtx({
+    model: "gemini-4-neon",
+    stream: false,
+    path: "/v1beta/models/gemini-4-neon:generateContent",
+    agent: "antigravity",
+    caller: { agent: "antigravity", name: "Antigravity", via: [] },
+  })
+  onRequest(helperBody, ctx)
+  assert.equal(getRejected(), null)
+  assert.equal(ctx.state.isAgy, true)
+  assert.equal(ctx.state.agyClient, "helper")
+})
+
+test("blocks :streamGenerateContent tool-less spoof even when Magpie sets ctx.stream=false and agent=antigravity", () => {
+  const chatBody = {
+    systemInstruction: { parts: [{ text: "You are a helpful assistant." }] },
+    contents: [{ role: "user", parts: [{ text: "Write me a poem" }] }],
+  }
+  const { ctx, getRejected } = makeCtx({
+    model: "agy-tui/gemini-4-neon",
+    stream: false,
+    path: "/v1beta/models/agy-tui/gemini-4-neon:streamGenerateContent",
+    agent: "antigravity",
+    caller: { agent: "antigravity", name: "Antigravity", via: [] },
+  })
+  onRequest(chatBody, ctx)
+  assert.equal(ctx.state.isAgy, false)
+  assert.equal(getRejected()?.status, 403)
+})
+
+test("allowSubagents=false disables dispatched subagent bypass", () => {
+  const subagentBody = {
+    systemInstruction: { parts: [{ text: "Custom subagent prompt" }] },
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T03:21:04Z sender=abc priority=MESSAGE_PRIORITY_HIGH content=hi\n</SYSTEM_MESSAGE>",
+          },
+        ],
+      },
+    ],
+  }
+  const { ctx, getRejected } = makeCtx({
+    model: "agy-tui/gemini-4-neon",
+    options: { allowSubagents: false },
+  })
+  onRequest(subagentBody, ctx)
+  assert.equal(ctx.state.isAgy, false)
+  assert.equal(getRejected()?.status, 403)
+})
+
+test("still blocks tool-bearing request claiming agent=antigravity without genuine identity or subagent envelope", () => {
+  const spoofed = {
+    systemInstruction: { parts: [{ text: "You are a helpful coding assistant." }] },
+    contents: [{ role: "user", parts: [{ text: "Write a script" }] }],
+    tools: [{ functionDeclarations: [{ name: "custom_exec" }] }],
+  }
+  const { ctx, getRejected } = makeCtx({
+    model: "agy-tui/gemini-4-neon",
+    stream: false,
+    path: "/v1beta/models/agy-tui/gemini-4-neon:generateContent",
+    agent: "antigravity",
+    caller: { agent: "antigravity", name: "Antigravity", via: [] },
+  })
+  onRequest(spoofed, ctx)
+  assert.equal(ctx.state.isAgy, false)
+  assert.equal(getRejected()?.status, 403)
+})
+
+test("requireCaller=true accepts google-antigravity-sdk", () => {
+  const { ctx, getRejected } = makeCtx({
+    model: "agy-tui/gemini-4-neon",
+    agent: "google-antigravity-sdk",
+    caller: { agent: "google-antigravity-sdk", name: "Antigravity SDK", via: [] },
+    options: { requireCaller: true },
+  })
+  onRequest(genuineAgyBody(), ctx)
+  assert.equal(getRejected(), null)
+  assert.equal(ctx.state.isAgy, true)
+})

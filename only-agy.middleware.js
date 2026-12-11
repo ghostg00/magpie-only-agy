@@ -19,7 +19,8 @@
 //   requireTools:    true  - require Antigravity CLI/IDE core tools in functionDeclarations
 //   minAgyTools:     2     - minimum matching Antigravity core tools when requireTools=true
 //   checkUserTags:   true  - require Antigravity user turn wrapper tag in first user turn
-//   allowHelpers:    true  - allow Antigravity built-in tool-less helper turns (e.g. title generator)
+//   allowHelpers:    true  - allow Antigravity built-in tool-less helper turns (e.g. title/summary/non-stream internal calls)
+//   allowSubagents:  true  - allow Antigravity dispatched subagents (<SYSTEM_MESSAGE> [Message] envelope) with custom prompts/tools
 //   requireCaller:   false - also require ctx.caller.agent / ctx.agent to be agy/antigravity
 //   exposeReason:    false - append internal check reason to 403 message (keep false to prevent spoofing hints)
 //   status:          403   - HTTP status code on reject (400-599)
@@ -48,6 +49,16 @@ const AGY_IDE_IDENTITY_ANCHORS = [
   "advanced agentic coding",
   "user requests are enclosed within <user_request> tags",
   "talking live out loud with the user",
+]
+
+const ALLOWED_CALLER_AGENTS = [
+  "agy",
+  "agy-cli",
+  "agy-tui",
+  "antigravity",
+  "antigravity-cli",
+  "antigravity-ide",
+  "google-antigravity-sdk",
 ]
 
 const AGY_USER_WRAPPER_TAGS = [
@@ -116,10 +127,11 @@ const AGY_CORE_TOOLS = [
   "swarm",
   "list_resources",
   "read_resource",
-  // Antigravity Desktop IDE (Antigravity.app) core tools
+  // Antigravity Desktop IDE (Antigravity.app) & browser subagent core tools
   "view_file",
   "view_file_outline",
   "view_code_item",
+  "view_content_chunk",
   "replace_file_content",
   "multi_replace_file_content",
   "write_to_file",
@@ -134,6 +146,20 @@ const AGY_CORE_TOOLS = [
   "browser_subagent",
   "read_url_content",
   "generate_image",
+  "call_mcp_tool",
+  "open_browser_url",
+  "click_browser_pixel",
+  "capture_browser_screenshot",
+  "capture_browser_console_logs",
+  "execute_browser_javascript",
+  "browser_get_dom",
+  "browser_scroll",
+  "browser_press_key",
+  "browser_input",
+  "browser_move_mouse",
+  "browser_drag",
+  "list_browser_pages",
+  "browser_resize_window",
 ]
 
 // Case-sensitive tool names that strongly indicate Claude Code, Codex,
@@ -226,6 +252,7 @@ function normalizeOptions(raw) {
     minAgyTools: typeof o.minAgyTools === "number" && o.minAgyTools >= 0 ? o.minAgyTools : 2,
     checkUserTags: o.checkUserTags !== false,
     allowHelpers: o.allowHelpers !== false,
+    allowSubagents: o.allowSubagents !== false,
     requireCaller: o.requireCaller === true,
     exposeReason: o.exposeReason === true,
     status,
@@ -239,12 +266,10 @@ function inspectAgyRequest(body, ctx, o) {
     return { ok: false, reason: "protocol must be gemini, got " + (proto || "unknown") }
   }
 
-  if (o.requireCaller) {
-    const callerAgent = ((ctx && ctx.caller && ctx.caller.agent) || (ctx && ctx.agent) || "").toLowerCase()
-    const allowedCallers = ["agy", "agy-cli", "agy-tui", "antigravity", "antigravity-cli", "antigravity-ide"]
-    if (allowedCallers.indexOf(callerAgent) === -1) {
-      return { ok: false, reason: "caller agent must be agy/antigravity, got " + (callerAgent || "unknown") }
-    }
+  const callerAgent = ((ctx && ctx.caller && ctx.caller.agent) || (ctx && ctx.agent) || "").toLowerCase()
+  const isKnownAgyCaller = ALLOWED_CALLER_AGENTS.indexOf(callerAgent) !== -1
+  if (o.requireCaller && !isKnownAgyCaller) {
+    return { ok: false, reason: "caller agent must be agy/antigravity, got " + (callerAgent || "unknown") }
   }
 
   if (!body || typeof body !== "object") {
@@ -273,9 +298,27 @@ function inspectAgyRequest(body, ctx, o) {
     }
   }
 
-  // Built-in Antigravity tool-less helper calls (e.g. conversation title generator)
-  if (o.allowHelpers && toolNames.length === 0 && isAgyHelperPrompt(sysLower)) {
-    return { ok: true, client: "helper", reason: "" }
+  const firstUser = extractFirstUserText(body)
+
+  // Built-in Antigravity tool-less helper calls (e.g. conversation title generator,
+  // step/trajectory summary, compaction, or non-stream :generateContent internal
+  // helper calls from a recognized Antigravity client). Still requires
+  // protocol=gemini and passes third-party prompt & tool blacklists above.
+  if (o.allowHelpers && toolNames.length === 0) {
+    if (isAgyHelperPrompt(sysLower)) {
+      return { ok: true, client: "helper", reason: "" }
+    }
+    if (isNonStreamGemini(ctx) && isKnownAgyCaller) {
+      return { ok: true, client: "helper", reason: "" }
+    }
+  }
+
+  // Dispatched Antigravity subagents (e.g. browser_subagent, research, custom
+  // define_subagent workers) often carry a task-specific systemInstruction without
+  // "You are Antigravity" and specialized/browser tools, wrapped in Antigravity's
+  // internal <SYSTEM_MESSAGE> dispatch envelope.
+  if (o.allowSubagents && isAgySubagentDispatch(firstUser)) {
+    return { ok: true, client: "subagent", reason: "" }
   }
 
   let matchedClient = ""
@@ -323,7 +366,6 @@ function inspectAgyRequest(body, ctx, o) {
   }
 
   if (o.checkUserTags) {
-    const firstUser = extractFirstUserText(body)
     let hasWrapper = false
     for (const tag of AGY_USER_WRAPPER_TAGS) {
       if (firstUser.includes(tag)) {
@@ -415,6 +457,28 @@ function toMap(list) {
   const m = {}
   for (const x of list) m[x] = true
   return m
+}
+
+function isNonStreamGemini(ctx) {
+  if (!ctx || typeof ctx !== "object") return false
+  if (typeof ctx.path === "string" && ctx.path.length > 0) {
+    const p = ctx.path.toLowerCase()
+    if (p.includes(":streamgeneratecontent")) return false
+    if (p.includes(":generatecontent")) return true
+  }
+  return ctx.stream === false
+}
+
+function isAgySubagentDispatch(firstUser) {
+  if (!firstUser || typeof firstUser !== "string") return false
+  if (
+    firstUser.includes("The following is a <SYSTEM_MESSAGE> not actually sent by the user.") &&
+    firstUser.includes("<SYSTEM_MESSAGE>") &&
+    firstUser.includes("[Message] timestamp=")
+  ) {
+    return true
+  }
+  return false
 }
 
 function isAgyHelperPrompt(sysLower) {
