@@ -534,3 +534,38 @@ test("blocks partial/spoofed compaction heading without full Antigravity compact
   assert.equal(ctx.state.isAgy, false)
   assert.equal(getRejected()?.status, 403)
 })
+
+test("models option rejects non-agy bare and group/ requests at onRequest without touching other models", () => {
+  const opts = { scope: "providers", providers: ["sv1", "sv2"], models: ["gemini-4-*"] }
+
+  // Bare gemini-4-neon blocked at onRequest
+  const bare = makeCtx({ protocol: "chat", model: "gemini-4-neon", options: opts })
+  onRequest({ model: "gemini-4-neon", messages: [{ role: "user", content: "hi" }] }, bare.ctx)
+  assert.equal(bare.getRejected()?.status, 403)
+
+  // group/gemini-4-neon blocked at onRequest before forwarding to remote Magpies
+  const grp = makeCtx({ protocol: "chat", model: "group/gemini-4-neon", options: opts })
+  onRequest({ model: "group/gemini-4-neon", messages: [{ role: "user", content: "hi" }] }, grp.ctx)
+  assert.equal(grp.getRejected()?.status, 403)
+
+  // Native Gemini /v1beta path fallback without body.model or ctx.model
+  const native = makeCtx({
+    protocol: "gemini",
+    model: "",
+    path: "/v1beta/models/gemini-4-carbon:streamGenerateContent",
+    options: opts,
+  })
+  onRequest({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }, native.ctx)
+  assert.equal(native.getRejected()?.status, 403)
+
+  // Unmatched model (grok-4.7-build-fast) passes untouched!
+  const grok = makeCtx({ protocol: "responses", model: "grok-4.7-build-fast", options: opts })
+  onRequest({ model: "grok-4.7-build-fast", input: "hi" }, grok.ctx)
+  assert.equal(grok.getRejected(), null)
+
+  // Genuine Antigravity request to group/gemini-4-neon passes cleanly!
+  const good = makeCtx({ protocol: "gemini", model: "group/gemini-4-neon", options: opts })
+  onRequest(genuineAgyBody(), good.ctx)
+  assert.equal(good.getRejected(), null)
+  assert.equal(good.ctx.state.isAgy, true)
+})

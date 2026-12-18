@@ -203,6 +203,7 @@ export function onRequest(body, ctx) {
     ctx.state.reason = verdict.reason
     ctx.state.scope = o.scope
     ctx.state.providers = o.providers
+    ctx.state.models = o.models
   }
 
   if (verdict.ok) return
@@ -213,12 +214,17 @@ export function onRequest(body, ctx) {
   }
 
   // scope === "providers": immediately reject direct requests naming a
-  // protected provider (e.g. "agy-cli/gemini-4-neon", "agy-tui/...").
-  // Bare model names and routing groups are handled per-candidate in onAccount.
+  // protected provider (e.g. "agy-cli/gemini-4-neon", "agy-tui/...") or a
+  // protected model pattern (e.g. "gemini-4-*", covering bare model names and
+  // routing groups like "group/gemini-4-neon" before forwarding to remote Magpies).
   const reqModel = requestedModel(body, ctx)
   const targetProvider = providerPrefixOf(reqModel)
   if (targetProvider && isProtectedProvider(targetProvider, o.providers)) {
     rejectWith(ctx, o, verdict.reason + " (provider: " + targetProvider + ")")
+    return
+  }
+  if (o.models.length > 0 && isProtectedModel(reqModel, o.models)) {
+    rejectWith(ctx, o, verdict.reason + " (model: " + reqModel + ")")
   }
 }
 
@@ -239,12 +245,16 @@ function normalizeOptions(raw) {
   const providers = Array.isArray(o.providers) && o.providers.length > 0
     ? o.providers.map((p) => String(p).trim().toLowerCase()).filter((p) => p.length > 0)
     : DEFAULT_PROVIDERS
+  const models = Array.isArray(o.models) && o.models.length > 0
+    ? o.models.map((m) => String(m).trim().toLowerCase()).filter((m) => m.length > 0)
+    : []
   const status = typeof o.status === "number" && o.status >= 400 && o.status <= 599
     ? Math.floor(o.status)
     : 403
   return {
     scope: o.scope === "all" ? "all" : "providers",
     providers,
+    models,
     requireIdentity: o.requireIdentity !== false,
     minSystemTags: typeof o.minSystemTags === "number" && o.minSystemTags >= 0 ? o.minSystemTags : 3,
     checkThirdParty: o.checkThirdParty !== false,
@@ -436,6 +446,16 @@ function extractFirstUserText(body) {
 function requestedModel(body, ctx) {
   if (ctx && typeof ctx.model === "string" && ctx.model.length > 0) return ctx.model
   if (body && typeof body.model === "string" && body.model.length > 0) return body.model
+  if (ctx && typeof ctx.path === "string" && ctx.path.length > 0) {
+    const m = ctx.path.match(/\/models\/([^:?/]+(?:\/[^:?]+)?)/i)
+    if (m && m[1]) {
+      try {
+        return decodeURIComponent(m[1])
+      } catch {
+        return m[1]
+      }
+    }
+  }
   return ""
 }
 
@@ -452,6 +472,24 @@ function isProtectedProvider(id, providers) {
   const base = norm.endsWith("-plugin") ? norm.slice(0, -7) : norm
   for (const p of providers) {
     if (norm === p || base === p) return true
+  }
+  return false
+}
+
+function isProtectedModel(model, patterns) {
+  if (!model || typeof model !== "string" || !Array.isArray(patterns) || patterns.length === 0) return false
+  const norm = model.trim().toLowerCase()
+  if (!norm) return false
+  const slash = norm.lastIndexOf("/")
+  const leaf = slash >= 0 ? norm.slice(slash + 1) : norm
+  for (const pat of patterns) {
+    if (!pat) continue
+    if (pat.endsWith("*")) {
+      const prefix = pat.slice(0, -1)
+      if (prefix && (norm.startsWith(prefix) || leaf.startsWith(prefix))) return true
+    } else if (norm === pat || leaf === pat) {
+      return true
+    }
   }
   return false
 }
